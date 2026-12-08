@@ -264,9 +264,22 @@ describe("chat actions", () => {
     const location = { city: "Hangzhou", region: "Zhejiang", country: "CN", latitude: 30.29, longitude: 120.16, timezone: "Asia/Shanghai" };
     await events(await POST(post({ text: "weather?", context: { ...arContext, location } }, bearer(s.accessToken))));
     const call = llm.mock.calls.at(-1)?.[0] as { instructions: string; tools: Record<string, unknown> };
-    expect(Object.keys(call.tools).sort()).toEqual(["get_current_location", "get_weather", "search_nearby_places"]);
+    expect(Object.keys(call.tools).sort()).toEqual(["get_current_location", "get_weather"]);
     expect(call.instructions).toContain("The user is around Hangzhou, Zhejiang, CN");
     expect(call.instructions).toContain("never make up weather");
+    expect(call.instructions).toContain("suggest a few well-known places there from what you know");
+    expect(call.instructions).not.toContain("search_nearby_places");
+  });
+
+  it("uses live place search once a Places key is set", async () => {
+    vi.stubEnv("GOOGLE_PLACES_API_KEY", "k");
+    const s = await devLogin();
+    const llm = await replyWith("Here are some parks.");
+    const { POST } = await import("@/app/api/chat/route");
+    await events(await POST(post({ text: "parks nearby?", context: arContext }, bearer(s.accessToken))));
+    const call = llm.mock.calls.at(-1)?.[0] as { instructions: string; tools: Record<string, unknown> };
+    expect(Object.keys(call.tools).sort()).toEqual(["get_current_location", "get_weather", "search_nearby_places"]);
+    expect(call.instructions).toContain("call search_nearby_places");
   });
 
   it("talks without actions when no context is sent, and ignores a broken context", async () => {

@@ -27,7 +27,7 @@ export function chatTools(
   };
   const failure = (e: unknown) => (signal?.aborted ? "cancelled" : e instanceof Error ? e.message : "request failed");
 
-  return {
+  const tools = {
     get_current_location: tool({
       description:
         "The user's approximate city (estimated from their network or chosen in settings, never GPS). Call it before saying where they are.",
@@ -86,11 +86,29 @@ export function chatTools(
       },
     }),
   };
+  // Without a Places key there is no live search: the model suggests places from what it knows instead.
+  if (placesConfigured()) return tools;
+  const { search_nearby_places: _search, ...withoutPlaces } = tools;
+  return withoutPlaces;
 }
 
-export const TOOL_INSTRUCTIONS = [
-  "For weather, the user's location or things to do nearby, call the tools; never answer those from memory.",
-  "If a tool returns an error, say plainly you couldn't get that information right now and suggest trying again; never make up weather, places, ratings or opening hours.",
-  "Name the city when you give weather. Location is only an estimate of the city: places are described from the city centre, not from where the user is.",
-  "Don't read out addresses or links; the app shows the places as cards.",
-].join("\n");
+const SHARED = [
+  "For weather or the user's location, call the tools; never answer those from memory.",
+  "If a tool returns an error, say plainly you couldn't get that information right now and suggest trying again; never make up weather.",
+  "Name the city when you give weather. Location is only an estimate of the city, not where the user is standing.",
+];
+
+const LIVE_PLACES = [
+  "For things to do nearby, call search_nearby_places; never make up places, ratings or opening hours.",
+  "Places are described from the city centre. Don't read out addresses or links; the app shows the places as cards.",
+];
+
+// No live place search: recommend from general knowledge of the city, honestly framed.
+const KNOWN_PLACES = [
+  "For things to do nearby, find the city (get_current_location, or the city the user names) and suggest a few well-known places there from what you know, as a friend would.",
+  "Say they are general suggestions to check before going. Don't give opening hours, prices, ratings, exact addresses or distances, and if you don't know the city well, say so rather than inventing places.",
+];
+
+export function toolInstructions(): string {
+  return [...SHARED, ...(placesConfigured() ? LIVE_PLACES : KNOWN_PLACES)].join("\n");
+}

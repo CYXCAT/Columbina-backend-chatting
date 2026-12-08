@@ -149,7 +149,7 @@ describe("chat tools", () => {
     const tools = chatTools(where, "en", emit) as unknown as Record<string, Exec>;
     expect(await tools.get_weather.execute({})).toEqual({ error: expect.stringContaining("weather unavailable") });
     vi.stubEnv("GOOGLE_PLACES_API_KEY", "");
-    expect(await tools.search_nearby_places.execute({ query: "parks" })).toEqual({ error: "place search is not available right now" });
+    expect("search_nearby_places" in chatTools(where, "en", emit)).toBe(false);
     expect(emit).not.toHaveBeenCalled();
   });
 

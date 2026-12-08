@@ -10,7 +10,7 @@ import { getLlm } from "@/lib/llm";
 import { describePlace, type LocationResult, locationFromRequest } from "@/lib/location";
 import { personaFor } from "@/lib/persona";
 import { SentenceSplitter } from "@/lib/sentences";
-import { chatTools, TOOL_INSTRUCTIONS, type ToolEvent } from "@/lib/tools";
+import { chatTools, toolInstructions, type ToolEvent } from "@/lib/tools";
 import { getTts, type TtsProvider } from "@/lib/tts";
 import { todayIn } from "@/lib/weather";
 
@@ -101,7 +101,7 @@ export const POST = handler(async (req: Request) => {
           const place = where.available
             ? `The user is around ${describePlace(where)} (city-level estimate). Their local date is ${todayIn(where.timezone)}.`
             : `The user's location is unknown (${where.reason}).`;
-          const extra = [actionInstructions(context, user.language), TOOL_INSTRUCTIONS, place].filter(Boolean).join("\n\n");
+          const extra = [actionInstructions(context, user.language), toolInstructions(), place].filter(Boolean).join("\n\n");
           const tags = new ActionTagParser(context?.actions ?? []);
           // The first action and the first emotion of a reply count (one tag is asked for).
           const take = (acts: Act[]) => {
