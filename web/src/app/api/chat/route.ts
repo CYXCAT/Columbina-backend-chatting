@@ -1,36 +1,48 @@
-import { streamText } from "ai";
+import { isStepCount, streamText } from "ai";
 import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { type Language, messages } from "@/db/schema";
+import { type Act, ActionTagParser, actionInstructions, ChatContext, type Emotion } from "@/lib/actions";
 import { requireUser } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { handler, parseBody } from "@/lib/http";
 import { getLlm } from "@/lib/llm";
+import { describePlace, type LocationResult, locationFromRequest } from "@/lib/location";
 import { personaFor } from "@/lib/persona";
 import { SentenceSplitter } from "@/lib/sentences";
+import { chatTools, TOOL_INSTRUCTIONS, type ToolEvent } from "@/lib/tools";
 import { getTts, type TtsProvider } from "@/lib/tts";
+import { todayIn } from "@/lib/weather";
 
 const HISTORY_LIMIT = 20;
 
-// Either a user message, or `greeting: true` to have the character say hello (not stored).
+// Either a user message, or `greeting: true` to have the character say hello (not stored). `context`
+// tells what she can do and how things stand (lib/actions.ts); without it she only talks.
 const Body = z.union([
-  z.object({ text: z.string().trim().min(1).max(4000) }),
+  z.object({ text: z.string().trim().min(1).max(4000), context: ChatContext.optional().catch(undefined) }),
   z.object({ greeting: z.literal(true) }),
 ]);
 
 // The response is NDJSON, one event per line:
 //   {"t":"start","sampleRate":24000}
+//   {"t":"action","action":"approach_player","distance":0.8}   (as soon as the model chose it)
+//   {"t":"emotion","emotion":"happy"}                         (applies from the next text event on)
+//   {"t":"weather","place":"Worcester, MA, US","weather":{...}}    (a tool fetched live data: a card)
+//   {"t":"places","place":"...","query":"parks","places":[{id,name,address,rating,maps_url,distance_km}],"note":"..."}
 //   {"t":"text","text":"<reply so far, sentence by sentence, sent just before that sentence's audio>"}
 //   {"t":"audio","pcm":"<base64 16-bit LE mono PCM>"}
 //   {"t":"error","message":"..."}         (non-fatal: e.g. TTS failed, the text still arrives)
-//   {"t":"done","text":"<full reply>"}
+//   {"t":"done","text":"<full reply>","emotion":"happy","action":"approach_player"}
 // Closing the connection cancels the LLM and TTS requests (how the app interrupts her).
 type Event =
   | { t: "start"; sampleRate: number }
+  | ({ t: "action" } & Omit<Act, "emotion">)
+  | { t: "emotion"; emotion: Emotion }
+  | ToolEvent
   | { t: "text"; text: string }
   | { t: "audio"; pcm: string }
   | { t: "error"; message: string }
-  | { t: "done"; text: string };
+  | { t: "done"; text: string; emotion?: Emotion; action?: string };
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -73,6 +85,8 @@ export const POST = handler(async (req: Request) => {
       const spoken = speak(sentences, tts, user.language, signal, send);
       let reply = "";
       let failed = false;
+      let emotion: Emotion | undefined;
+      let action: string | undefined;
       let llmError: unknown;
 
       if ("greeting" in body) {
@@ -80,9 +94,34 @@ export const POST = handler(async (req: Request) => {
         sentences.push(reply);
       } else {
         try {
+          const context = body.context;
+          const where: LocationResult = context?.location
+            ? { available: true, source: "user", approximate: true, ...context.location }
+            : locationFromRequest(req);
+          const place = where.available
+            ? `The user is around ${describePlace(where)} (city-level estimate). Their local date is ${todayIn(where.timezone)}.`
+            : `The user's location is unknown (${where.reason}).`;
+          const extra = [actionInstructions(context, user.language), TOOL_INSTRUCTIONS, place].filter(Boolean).join("\n\n");
+          const tags = new ActionTagParser(context?.actions ?? []);
+          // The first action and the first emotion of a reply count (one tag is asked for).
+          const take = (acts: Act[]) => {
+            for (const a of acts) {
+              if (a.action && !action) {
+                action = a.action;
+                send({ t: "action", action: a.action, distance: a.distance, direction: a.direction });
+              }
+              if (a.emotion && !emotion) {
+                emotion = a.emotion;
+                send({ t: "emotion", emotion: a.emotion });
+              }
+            }
+          };
           const result = streamText({
             ...getLlm(user.id),
-            instructions: persona.instructions,
+            instructions: persona.instructions + "\n\n" + extra,
+            tools: chatTools(where, user.language, send, signal),
+            // Tool call(s), then the spoken answer.
+            stopWhen: isStepCount(4),
             messages: [...history, { role: "user", content: body.text }],
             abortSignal: signal,
             // textStream ends quietly on a model error instead of throwing.
@@ -92,9 +131,15 @@ export const POST = handler(async (req: Request) => {
           });
           const splitter = new SentenceSplitter();
           for await (const delta of result.textStream) {
-            reply += delta;
-            for (const s of splitter.push(delta)) sentences.push(s);
+            const { text, acts } = tags.push(delta);
+            take(acts);
+            reply += text;
+            for (const s of splitter.push(text)) sentences.push(s);
           }
+          const rest = tags.flush();
+          take(rest.acts);
+          reply += rest.text;
+          for (const s of splitter.push(rest.text)) sentences.push(s);
           for (const s of splitter.flush()) sentences.push(s);
           if (llmError) throw llmError;
         } catch (e) {
@@ -110,7 +155,7 @@ export const POST = handler(async (req: Request) => {
       if ("text" in body && reply.trim() && !failed) {
         await db.insert(messages).values({ userId: user.id, role: "assistant", text: reply.trim() });
       }
-      send({ t: "done", text: shown });
+      send({ t: "done", text: shown, emotion, action });
       try {
         controller.close();
       } catch {

@@ -13,6 +13,8 @@ vi.mock("@/lib/identity", () => ({
 }));
 
 vi.mock("ai", () => ({
+  tool: (t: unknown) => t,
+  isStepCount: () => () => false,
   streamText: vi.fn(() => ({
     textStream: (async function* () {
       yield "Hi there, ";
@@ -184,6 +186,137 @@ describe("chat", () => {
     const { POST } = await import("@/app/api/chat/route");
     expect((await POST(post({ text: "hi" }))).status).toBe(401);
     expect((await POST(post({ text: "  " }, bearer(s.accessToken)))).status).toBe(400);
+  });
+});
+
+describe("chat actions", () => {
+  const events = async (res: Response) =>
+    (await res.text())
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+
+  const replyWith = async (...chunks: string[]) => {
+    const { streamText } = await import("ai");
+    vi.mocked(streamText).mockImplementationOnce((() => ({
+      textStream: (async function* () {
+        yield* chunks;
+      })(),
+    })) as never);
+    return vi.mocked(streamText);
+  };
+
+  const arContext = {
+    mode: "ar",
+    actions: ["wave", "look_at_player", "approach_player", "move_to_point", "follow_player", "stop"],
+    unavailable: [],
+    distance: 2.4,
+    following: false,
+    walking: false,
+    lastAction: { action: "", status: "", reason: "" },
+  };
+
+  it("sends the tag as an action before the speech, and never speaks or stores it", async () => {
+    const s = await devLogin();
+    const llm = await replyWith('<ac', 't>{"action":"approach_player","distance":0.6,"emo', 'tion":"happy"}</act>Coming over! ', "I am on my way.");
+    const { POST } = await import("@/app/api/chat/route");
+    const ev = await events(await POST(post({ text: "come here", context: arContext }, bearer(s.accessToken))));
+
+    const kinds = ev.map((e) => e.t);
+    expect(kinds.indexOf("action")).toBeLessThan(kinds.indexOf("text"));
+    expect(ev.find((e) => e.t === "action")).toEqual({ t: "action", action: "approach_player", distance: 0.6 });
+    expect(ev.find((e) => e.t === "emotion")).toEqual({ t: "emotion", emotion: "happy" });
+    expect(ev.filter((e) => e.t === "text").map((e) => e.text)).toEqual(["Coming over!", "Coming over! I am on my way."]);
+    expect(ev.at(-1)).toEqual({ t: "done", text: "Coming over! I am on my way.", emotion: "happy", action: "approach_player" });
+
+    const instructions = (llm.mock.calls.at(-1)?.[0] as { instructions: string }).instructions;
+    expect(instructions).toContain("approach_player");
+    expect(instructions).toContain("2.4 m from the user");
+
+    const { getDb } = await import("@/lib/db");
+    const { messages } = await import("@/db/schema");
+    const rows = await (await getDb()).select({ role: messages.role, text: messages.text }).from(messages);
+    expect(rows.at(-1)).toEqual({ role: "assistant", text: "Coming over! I am on my way." });
+  });
+
+  it("drops actions the app didn't offer but keeps the emotion, and reports failures to the model", async () => {
+    const s = await devLogin();
+    const llm = await replyWith('<act>{"action":"follow_player","emotion":"sad"}</act>I can not follow you from here, sorry.');
+    const { POST } = await import("@/app/api/chat/route");
+    const context = {
+      ...arContext,
+      actions: ["wave"],
+      unavailable: [{ action: "follow_player", reason: "no walkable path" }],
+      lastAction: { action: "approach_player", status: "failed", reason: "blocked" },
+    };
+    const ev = await events(await POST(post({ text: "follow me", context }, bearer(s.accessToken))));
+    expect(ev.some((e) => e.t === "action")).toBe(false);
+    expect(ev.find((e) => e.t === "emotion")).toEqual({ t: "emotion", emotion: "sad" });
+    const instructions = (llm.mock.calls.at(-1)?.[0] as { instructions: string }).instructions;
+    expect(instructions).toContain("Not possible right now: follow_player (no walkable path)");
+    expect(instructions).toContain(`Your last action "approach_player" failed (blocked). Don't claim it worked.`);
+  });
+
+  it("gives the model live-data tools and the city the app chose", async () => {
+    const s = await devLogin();
+    const llm = await replyWith("It is sunny.");
+    const { POST } = await import("@/app/api/chat/route");
+    const location = { city: "Hangzhou", region: "Zhejiang", country: "CN", latitude: 30.29, longitude: 120.16, timezone: "Asia/Shanghai" };
+    await events(await POST(post({ text: "weather?", context: { ...arContext, location } }, bearer(s.accessToken))));
+    const call = llm.mock.calls.at(-1)?.[0] as { instructions: string; tools: Record<string, unknown> };
+    expect(Object.keys(call.tools).sort()).toEqual(["get_current_location", "get_weather", "search_nearby_places"]);
+    expect(call.instructions).toContain("The user is around Hangzhou, Zhejiang, CN");
+    expect(call.instructions).toContain("never make up weather");
+  });
+
+  it("talks without actions when no context is sent, and ignores a broken context", async () => {
+    const s = await devLogin();
+    const llm = await replyWith("Just talking here.");
+    const { POST } = await import("@/app/api/chat/route");
+    const res = await POST(post({ text: "hi", context: "nonsense" }, bearer(s.accessToken)));
+    expect(res.status).toBe(200);
+    await events(res);
+    const instructions = (llm.mock.calls.at(-1)?.[0] as { instructions: string }).instructions;
+    expect(instructions).not.toContain("<act>");
+  });
+});
+
+describe("action tag parser", () => {
+  const all = ["wave", "look_at_player", "approach_player", "move_to_point", "follow_player", "stop"];
+
+  it("cuts tags out wherever chunks split them, and leaves other text alone", async () => {
+    const { ActionTagParser } = await import("@/lib/actions");
+    const p = new ActionTagParser(all);
+    let text = "";
+    const acts = [];
+    for (const c of ["a < b, ", "<A", 'CT>{"action":"wave"}</', "act>", "ok <", "act"]) {
+      const r = p.push(c);
+      text += r.text;
+      acts.push(...r.acts);
+    }
+    const end = p.flush();
+    text += end.text;
+    acts.push(...end.acts);
+    expect(text).toBe("a < b, ok ");
+    expect(acts).toEqual([{ action: "wave" }]);
+  });
+
+  it("validates against the whitelist and the parameters", async () => {
+    const { validateAct } = await import("@/lib/actions");
+    expect(validateAct('{"action":"dance"}', all)).toBeNull();
+    expect(validateAct("{not json", all)).toBeNull();
+    expect(validateAct('{"action":"dance","emotion":"happy"}', all)).toEqual({ emotion: "happy" });
+    expect(validateAct('{"action":"move_to_point","distance":0.5}', all)).toBeNull();
+    expect(validateAct('{"action":"move_to_point","direction":"left","distance":99}', all)).toEqual({
+      action: "move_to_point",
+      direction: "left",
+    });
+    expect(validateAct('{"action":"approach_player","distance":1.2,"direction":"left"}', all)).toEqual({
+      action: "approach_player",
+      distance: 1.2,
+    });
+    expect(validateAct('{"action":"stop"}', ["wave"])).toBeNull();
+    expect(validateAct('{"emotion":"furious"}', all)).toBeNull();
   });
 });
 
