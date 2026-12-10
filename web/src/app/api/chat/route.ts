@@ -1,5 +1,5 @@
 import { isStepCount, streamText } from "ai";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { type Language, messages } from "@/db/schema";
 import { type Act, ActionTagParser, actionInstructions, ChatContext, type Emotion } from "@/lib/actions";
@@ -8,7 +8,7 @@ import { getDb } from "@/lib/db";
 import { handler, parseBody } from "@/lib/http";
 import { getLlm } from "@/lib/llm";
 import { describePlace, type LocationResult, locationFromRequest } from "@/lib/location";
-import { personaFor } from "@/lib/persona";
+import { CHARACTERS, characterVoice, DEFAULT_CHARACTER, personaFor } from "@/lib/persona";
 import { SentenceSplitter } from "@/lib/sentences";
 import { chatTools, toolInstructions, type ToolEvent } from "@/lib/tools";
 import { getTts, type TtsProvider } from "@/lib/tts";
@@ -17,10 +17,16 @@ import { todayIn } from "@/lib/weather";
 const HISTORY_LIMIT = 20;
 
 // Either a user message, or `greeting: true` to have the character say hello (not stored). `context`
-// tells what she can do and how things stand (lib/actions.ts); without it she only talks.
+// tells what she can do and how things stand (lib/actions.ts); without it she only talks. `character`
+// picks who answers (personality, voice and her own history); older apps send none: the default one.
+const Character = z.enum(CHARACTERS).catch(DEFAULT_CHARACTER).default(DEFAULT_CHARACTER);
 const Body = z.union([
-  z.object({ text: z.string().trim().min(1).max(4000), context: ChatContext.optional().catch(undefined) }),
-  z.object({ greeting: z.literal(true) }),
+  z.object({
+    text: z.string().trim().min(1).max(4000),
+    context: ChatContext.optional().catch(undefined),
+    character: Character,
+  }),
+  z.object({ greeting: z.literal(true), character: Character }),
 ]);
 
 // The response is NDJSON, one event per line:
@@ -51,7 +57,9 @@ export const POST = handler(async (req: Request) => {
   const user = await requireUser(req);
   const body = await parseBody(req, Body);
   const tts = getTts();
-  const persona = personaFor(user.language);
+  const character = body.character;
+  const persona = personaFor(user.language, character);
+  const voice = characterVoice(character);
   const db = await getDb();
 
   let history: { role: "user" | "assistant"; content: string }[] = [];
@@ -59,11 +67,11 @@ export const POST = handler(async (req: Request) => {
     const rows = await db
       .select({ role: messages.role, content: messages.text })
       .from(messages)
-      .where(eq(messages.userId, user.id))
+      .where(and(eq(messages.userId, user.id), eq(messages.character, character)))
       .orderBy(desc(messages.id))
       .limit(HISTORY_LIMIT);
     history = rows.reverse();
-    await db.insert(messages).values({ userId: user.id, role: "user", text: body.text });
+    await db.insert(messages).values({ userId: user.id, role: "user", text: body.text, character });
   }
 
   const cancel = new AbortController();
@@ -82,7 +90,7 @@ export const POST = handler(async (req: Request) => {
       send({ t: "start", sampleRate: tts.sampleRate });
 
       const sentences = new Queue<string>();
-      const spoken = speak(sentences, tts, user.language, signal, send);
+      const spoken = speak(sentences, tts, user.language, voice, signal, send);
       let reply = "";
       let failed = false;
       let emotion: Emotion | undefined;
@@ -153,7 +161,7 @@ export const POST = handler(async (req: Request) => {
 
       // Keep what she actually said, even if she was interrupted, so the next turn has context.
       if ("text" in body && reply.trim() && !failed) {
-        await db.insert(messages).values({ userId: user.id, role: "assistant", text: reply.trim() });
+        await db.insert(messages).values({ userId: user.id, role: "assistant", text: reply.trim(), character });
       }
       send({ t: "done", text: shown, emotion, action });
       try {
@@ -178,6 +186,7 @@ async function speak(
   sentences: Queue<string>,
   tts: TtsProvider,
   language: Language,
+  voice: string | undefined,
   signal: AbortSignal,
   send: (event: Event) => void,
 ) {
@@ -188,7 +197,7 @@ async function speak(
     shown = shown ? shown + separator + sentence : sentence;
     send({ t: "text", text: shown });
     try {
-      for await (const pcm of tts.synthesize(sentence, language, signal)) {
+      for await (const pcm of tts.synthesize(sentence, language, signal, voice)) {
         send({ t: "audio", pcm: Buffer.from(pcm).toString("base64") });
       }
     } catch (e) {

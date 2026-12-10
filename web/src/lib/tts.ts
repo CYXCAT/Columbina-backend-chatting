@@ -2,11 +2,12 @@ import type { Language } from "@/db/schema";
 import { HttpError, requireEnv } from "./http";
 
 // Text-to-speech behind one interface so the vendor is an env choice (TTS_PROVIDER).
-// Every provider yields raw 16-bit little-endian mono PCM at `sampleRate`.
+// Every provider yields raw 16-bit little-endian mono PCM at `sampleRate`. `voice` is a character's own
+// Inworld voice (lib/persona.ts); the other providers keep their configured voice.
 export type TtsProvider = {
   name: string;
   sampleRate: number;
-  synthesize(text: string, language: Language, signal: AbortSignal): AsyncIterable<Uint8Array>;
+  synthesize(text: string, language: Language, signal: AbortSignal, voice?: string): AsyncIterable<Uint8Array>;
 };
 
 const env = (name: string, fallback: string) => process.env[name]?.trim() || fallback;
@@ -37,14 +38,14 @@ function inworld(): TtsProvider {
   return {
     name: "inworld",
     sampleRate: rate,
-    async *synthesize(text, language, signal) {
+    async *synthesize(text, language, signal, voice) {
       const res = await fetch("https://api.inworld.ai/tts/v1/voice:stream", {
         method: "POST",
         signal,
         headers: { Authorization: `Basic ${requireEnv("INWORLD_API_KEY").trim()}`, "Content-Type": "application/json" },
         body: JSON.stringify({
           text,
-          voiceId: voiceFor(language, { en: "Ashley", zh: "Ashley" }),
+          voiceId: voice ?? voiceFor(language, { en: "Ashley", zh: "Ashley" }),
           modelId: env("INWORLD_MODEL", "inworld-tts-2"),
           audioConfig: { audioEncoding: "PCM", sampleRateHertz: rate },
         }),

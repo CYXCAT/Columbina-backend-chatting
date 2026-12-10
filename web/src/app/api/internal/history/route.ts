@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { messages } from "@/db/schema";
@@ -30,7 +30,8 @@ export const GET = handler(async (req: Request) => {
   const rows = await db
     .select({ role: messages.role, text: messages.text })
     .from(messages)
-    .where(eq(messages.userId, userId))
+    // The voice agent is the default character: her history only.
+    .where(and(eq(messages.userId, userId), eq(messages.character, "shaonv")))
     .orderBy(desc(messages.id))
     .limit(limit);
   return NextResponse.json({ messages: rows.reverse() });

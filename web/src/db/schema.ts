@@ -34,9 +34,14 @@ export const messages = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     role: text("role", { enum: ["user", "assistant"] }).notNull(),
     text: text("text").notNull(),
+    // Which character the conversation is with: each keeps her own history (lib/persona.ts CHARACTERS).
+    character: text("character").notNull().default("shaonv"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("messages_user_created").on(t.userId, t.createdAt)],
+  (t) => [
+    index("messages_user_created").on(t.userId, t.createdAt),
+    index("messages_user_character").on(t.userId, t.character, t.id),
+  ],
 );
 
 export type User = typeof users.$inferSelect;

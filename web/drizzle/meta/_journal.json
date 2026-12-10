@@ -15,6 +15,13 @@
       "when": 1796768249684,
       "tag": "0001_photos",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796937659261,
+      "tag": "0002_character_history",
+      "breakpoints": true
     }
   ]
 }

@@ -26,11 +26,14 @@ vi.mock("ai", () => ({
 
 vi.mock("@/lib/llm", () => ({ getLlm: () => ({ model: "test-model" }) }));
 
+const ttsVoices = vi.hoisted(() => [] as (string | undefined)[]);
+
 vi.mock("@/lib/tts", () => ({
   getTts: () => ({
     name: "fake",
     sampleRate: 16000,
-    async *synthesize(text: string) {
+    async *synthesize(text: string, _language: string, _signal: AbortSignal, voice?: string) {
+      ttsVoices.push(voice);
       yield new Uint8Array(text.length * 2);
     },
   }),
@@ -179,6 +182,33 @@ describe("chat", () => {
     const { getDb } = await import("@/lib/db");
     const { messages } = await import("@/db/schema");
     expect(await (await getDb()).select().from(messages)).toEqual([]);
+  });
+
+  it("gives each character her own greeting, voice and history", async () => {
+    const s = await devLogin();
+    const { POST } = await import("@/app/api/chat/route");
+    ttsVoices.length = 0;
+    const voices = ttsVoices;
+
+    const greet = await events(await POST(post({ greeting: true, character: "miyu" }, bearer(s.accessToken))));
+    expect(greet.at(-1).text).toMatch(/^U-um/);
+    expect(voices).toEqual(["Yuki"]);
+
+    await POST(post({ text: "hello Koharu", character: "koharu" }, bearer(s.accessToken))).then((r) => r.text());
+    await POST(post({ text: "hello Shaonv" }, bearer(s.accessToken))).then((r) => r.text());
+    await POST(post({ text: "hello again", character: "nobody" }, bearer(s.accessToken))).then((r) => r.text());
+
+    const { streamText } = await import("ai");
+    const calls = vi.mocked(streamText).mock.calls;
+    const last = calls.at(-1)![0] as { instructions: string; messages: { content: string }[] };
+    // An unknown id falls back to the default character, whose history has no Koharu turns.
+    expect(last.instructions).toContain('"Shaonv"');
+    expect(last.messages.map((m) => m.content)).toEqual([
+      "hello Shaonv",
+      "Hi there, nice to see you. How was your day?",
+      "hello again",
+    ]);
+    expect(voices.at(-1)).toBeUndefined();
   });
 
   it("rejects anonymous callers and empty messages", async () => {
