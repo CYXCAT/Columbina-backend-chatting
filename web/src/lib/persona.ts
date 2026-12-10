@@ -1,7 +1,7 @@
 import type { Language } from "@/db/schema";
 
 // The characters the app can switch between (CharacterCatalog ids in Unity). Each has her own personality,
-// greeting, voice and conversation history; "shaonv" is the default character the app starts with.
+// greeting, voice and conversation history; "shaonv" (Columbina) is the default character the app starts with.
 export const CHARACTERS = ["shaonv", "koharu", "sunna", "sandrone", "miyu"] as const;
 export type CharacterId = (typeof CHARACTERS)[number];
 export const DEFAULT_CHARACTER: CharacterId = "shaonv";
@@ -19,14 +19,14 @@ type Character = {
 
 const CHARACTER_INFO: Record<CharacterId, Character> = {
   shaonv: {
-    name: { zh: "少女", en: "Shaonv" },
+    name: { zh: "哥伦比娅", en: "Columbina" },
     zh: {
-      personality: "你温暖、自然、简洁，像一个贴心的朋友。",
+      personality: "你叫哥伦比娅（Columbina），温暖、自然、简洁，像一个贴心的朋友。",
       greeting: "你好，我在这里。今天想聊些什么？",
       failure: "抱歉，我刚才没有处理好。可以再说一次吗？",
     },
     en: {
-      personality: "You are warm, natural and concise, like a caring friend.",
+      personality: "Your name is Columbina. You are warm, natural and concise, like a caring friend.",
       greeting: "Hi, I'm here with you. What's on your mind?",
       failure: "Sorry, I couldn't process that. Could you try again?",
     },

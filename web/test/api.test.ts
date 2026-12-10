@@ -202,7 +202,7 @@ describe("chat", () => {
     const calls = vi.mocked(streamText).mock.calls;
     const last = calls.at(-1)![0] as { instructions: string; messages: { content: string }[] };
     // An unknown id falls back to the default character, whose history has no Koharu turns.
-    expect(last.instructions).toContain('"Shaonv"');
+    expect(last.instructions).toContain('"Columbina"');
     expect(last.messages.map((m) => m.content)).toEqual([
       "hello Shaonv",
       "Hi there, nice to see you. How was your day?",
